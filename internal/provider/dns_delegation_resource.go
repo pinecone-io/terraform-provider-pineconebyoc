@@ -20,7 +20,8 @@ type dnsDelegationResource struct {
 
 type dnsDelegationModel struct {
 	ID          types.String `tfsdk:"id"`
-	CpgwAPIKey  types.String `tfsdk:"cpgw_api_key"`
+	OrgID       types.String `tfsdk:"org_id"`
+	EnvID       types.String `tfsdk:"environment_id"`
 	Subdomain   types.String `tfsdk:"subdomain"`
 	NameServers types.List   `tfsdk:"name_servers"`
 	FQDN        types.String `tfsdk:"fqdn"`
@@ -41,11 +42,9 @@ func (r *dnsDelegationResource) Schema(_ context.Context, _ resource.SchemaReque
 	resp.Schema = schema.Schema{
 		Description: "The `pineconebyoc_dns_delegation` resource has Pinecone delegate the environment's subdomain of " + client.HostedDomain + " to the environment's DNS zone. Use it only for environments on Pinecone's domain.",
 		Attributes: map[string]schema.Attribute{
-			"id": schema.StringAttribute{Computed: true, PlanModifiers: keep, Description: "The delegated name."},
-			"cpgw_api_key": schema.StringAttribute{
-				Required: true, Sensitive: true, PlanModifiers: replace,
-				Description: "The environment's `cpgw_api_key`. Changing it forces a new resource.",
-			},
+			"id":             schema.StringAttribute{Computed: true, PlanModifiers: keep, Description: "The delegated name."},
+			"org_id":         orgIDAttribute(replace),
+			"environment_id": environmentIDAttribute(replace),
 			"subdomain": schema.StringAttribute{
 				Required: true, PlanModifiers: replace,
 				Description: "The environment's `subdomain`. Changing it forces a new resource.",
@@ -65,7 +64,7 @@ func (r *dnsDelegationResource) post(ctx context.Context, m *dnsDelegationModel)
 	if d := m.NameServers.ElementsAs(ctx, &ns, false); d.HasError() {
 		return errorFrom(d)
 	}
-	out, err := r.c.CreateDNSDelegation(ctx, m.CpgwAPIKey.ValueString(), m.Subdomain.ValueString(), ns)
+	out, err := r.c.CreateDNSDelegation(ctx, m.OrgID.ValueString(), m.EnvID.ValueString(), m.Subdomain.ValueString(), ns)
 	if err != nil {
 		return err
 	}
@@ -112,7 +111,7 @@ func (r *dnsDelegationResource) Delete(ctx context.Context, req resource.DeleteR
 	if resp.Diagnostics.HasError() {
 		return
 	}
-	if err := r.c.DeleteDNSDelegation(ctx, m.CpgwAPIKey.ValueString(), m.Subdomain.ValueString(), ns); err != nil {
+	if err := r.c.DeleteDNSDelegation(ctx, m.OrgID.ValueString(), m.EnvID.ValueString(), m.Subdomain.ValueString(), ns); err != nil {
 		resp.Diagnostics.AddError("pineconebyoc_dns_delegation: delete", err.Error())
 	}
 }

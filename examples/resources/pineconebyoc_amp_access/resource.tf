@@ -1,5 +1,6 @@
 resource "pineconebyoc_amp_access" "this" {
-  cpgw_api_key      = pineconebyoc_environment.this.cpgw_api_key
+  org_id            = pineconebyoc_environment.this.org_id
+  environment_id    = pineconebyoc_environment.this.id
   workload_role_arn = aws_iam_role.amp_ingest.arn
 }
 

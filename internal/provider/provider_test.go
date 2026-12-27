@@ -6,6 +6,8 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"os"
+	"path/filepath"
 	"regexp"
 	"slices"
 	"strings"
@@ -24,60 +26,100 @@ import (
 )
 
 const (
-	envAddr = "pineconebyoc_environment.this"
-	dnsAddr = "pineconebyoc_dns_delegation.this"
-	valAddr = "pineconebyoc_dns_delegation_validation.this"
-	ampAddr = "pineconebyoc_amp_access.this"
+	nameAddr = "pineconebyoc_environment_name.this"
+	envAddr  = "pineconebyoc_environment.this"
+	dnsAddr  = "pineconebyoc_dns_delegation.this"
+	valAddr  = "pineconebyoc_dns_delegation_validation.this"
+	ampAddr  = "pineconebyoc_amp_access.this"
 )
 
-// hostGuard refuses, rather than forwards, a request bound anywhere but the mock.
+// hostGuard refuses, rather than forwards, a request bound anywhere but the mock and its cluster.
 type hostGuard struct {
-	host    string
-	foreign atomic.Int32
+	hosts   []string
+	foreign *atomic.Int32
+	next    http.RoundTripper
 }
 
-func (g *hostGuard) RoundTrip(r *http.Request) (*http.Response, error) {
-	if r.URL.Host != g.host {
+func (g hostGuard) RoundTrip(r *http.Request) (*http.Response, error) {
+	if !slices.Contains(g.hosts, r.URL.Host) {
 		g.foreign.Add(1)
 		return nil, errors.New("test refused a request outside the mock")
 	}
-	return http.DefaultTransport.RoundTrip(r)
+	return g.next.RoundTrip(r)
+}
+
+func (g hostGuard) wrap(next http.RoundTripper) http.RoundTripper {
+	g.next = next
+	return g
 }
 
 func setup(t *testing.T) (*mock.Server, map[string]func() (tfprotov6.ProviderServer, error)) {
 	t.Helper()
 	m := mock.New()
-	guard := &hostGuard{host: m.Listener.Addr().String()}
+	k := mock.NewCluster(m)
+	guard := hostGuard{hosts: []string{m.Listener.Addr().String(), k.Listener.Addr().String()}, foreign: &atomic.Int32{}, next: http.DefaultTransport}
 	t.Cleanup(func() {
+		k.Close()
 		m.Close()
 		if n := guard.foreign.Load(); n > 0 {
-			t.Errorf("%d requests ignored api_url or auth0_domain", n)
+			t.Errorf("%d requests went outside the mock", n)
 		}
 	})
-	opts := provider.Options{HTTP: &http.Client{Transport: guard}, RetryBaseDelay: time.Millisecond, WaitDelegated: m.WaitDelegated}
+	tokenFile := filepath.Join(t.TempDir(), "token")
+	if err := os.WriteFile(tokenFile, []byte(m.AccessToken(mock.Org, time.Now().Add(time.Hour))), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PINECONE_ACCESS_TOKEN_FILE", tokenFile)
+	t.Setenv("PINECONE_ACCESS_TOKEN", "")
+	opts := provider.Options{
+		HTTP: &http.Client{Transport: guard}, RetryBaseDelay: time.Millisecond, WaitDelegated: m.WaitDelegated,
+		ClusterTransport: guard.wrap,
+	}
 	return m, map[string]func() (tfprotov6.ProviderServer, error){
 		"pineconebyoc": providerserver.NewProtocol6WithError(provider.New("test", opts)()),
 	}
 }
 
-func providerBlock(m *mock.Server, key string) string {
-	return fmt.Sprintf("provider \"pineconebyoc\" {\n  api_url      = %q\n  auth0_domain = %q\n  %s\n}\n", m.URL, m.URL, key)
+func providerBlock(m *mock.Server) string {
+	return providerBlockFor(m, mock.Org)
 }
 
-func withKey(m *mock.Server) string {
-	return providerBlock(m, fmt.Sprintf("api_key = %q", mock.CustomerAPIKey))
+func providerBlockFor(m *mock.Server, org string) string {
+	return fmt.Sprintf("provider \"pineconebyoc\" {\n  api_url         = %q\n  organization_id = %q\n}\n", m.URL, org) + clusterLocals(m)
 }
 
-const environment = `
-resource "pineconebyoc_environment" "this" {
+// clusterLocals stand in for the AWS module's cluster outputs and ephemeral aws_eks_cluster_auth.
+func clusterLocals(m *mock.Server) string {
+	return fmt.Sprintf("locals {\n  issuer_url    = %q\n  cluster_host  = %q\n  cluster_ca    = %q\n  cluster_token = %q\n}\n",
+		mock.Issuer, m.Cluster.URL, m.Cluster.CAPEM(), mock.ClusterCredential)
+}
+
+const envOnly = `
+resource "pineconebyoc_environment_name" "this" {
   cloud  = "aws"
   region = "us-east-1"
 }
 
+resource "pineconebyoc_environment" "this" {
+  cloud            = pineconebyoc_environment_name.this.cloud
+  region           = pineconebyoc_environment_name.this.region
+  environment_name = pineconebyoc_environment_name.this.name
+  org_id           = pineconebyoc_environment_name.this.org_id
+  issuer_url       = local.issuer_url
+
+  cluster_host_wo           = local.cluster_host
+  cluster_ca_certificate_wo = local.cluster_ca
+  cluster_token_wo          = local.cluster_token
+}
+`
+
+const environment = envOnly + `
+
 resource "pineconebyoc_dns_delegation" "this" {
-  cpgw_api_key = pineconebyoc_environment.this.cpgw_api_key
-  subdomain    = pineconebyoc_environment.this.subdomain
-  name_servers = ["ns-1.example", "ns-2.example"]
+  org_id         = pineconebyoc_environment.this.org_id
+  environment_id = pineconebyoc_environment.this.id
+  subdomain      = pineconebyoc_environment.this.subdomain
+  name_servers   = ["ns-1.example", "ns-2.example"]
 }
 
 resource "pineconebyoc_dns_delegation_validation" "this" {
@@ -86,15 +128,9 @@ resource "pineconebyoc_dns_delegation_validation" "this" {
 }
 
 resource "pineconebyoc_amp_access" "this" {
-  cpgw_api_key      = pineconebyoc_environment.this.cpgw_api_key
+  org_id            = pineconebyoc_environment.this.org_id
+  environment_id    = pineconebyoc_environment.this.id
   workload_role_arn = "arn:aws:iam::111122223333:role/pc-amp-ingest-0001"
-}
-`
-
-const envOnly = `
-resource "pineconebyoc_environment" "this" {
-  cloud  = "aws"
-  region = "us-east-1"
 }
 `
 
@@ -121,7 +157,7 @@ func live(m *mock.Server, want map[string]int) resource.TestCheckFunc {
 }
 
 func allOne(m *mock.Server) resource.TestCheckFunc {
-	return live(m, map[string]int{"environments": 1, "cpgw_api_keys": 1, "service_accounts": 1, "projects": 1, "datadog_keys": 1, "dns_delegations": 1, "amp_access": 1})
+	return live(m, map[string]int{"environments": 1, "dns_delegations": 1, "amp_access": 1})
 }
 
 func deletes(m *mock.Server) []string {
@@ -136,36 +172,33 @@ func (c noCalls) CheckPlan(_ context.Context, _ plancheck.CheckPlanRequest, resp
 	}
 }
 
-func TestAccProviderAPIKeyFromTheEnvironment(t *testing.T) {
+func TestAccProviderStaticToken(t *testing.T) {
 	m, factories := setup(t)
-	t.Setenv("PINECONE_API_KEY", mock.CustomerAPIKey)
+	t.Setenv("PINECONE_ACCESS_TOKEN_FILE", "")
+	t.Setenv("PINECONE_ACCESS_TOKEN", m.AccessToken(mock.Org, time.Now().Add(time.Hour)))
 	resource.Test(t, resource.TestCase{
 		ProtoV6ProviderFactories: factories,
 		CheckDestroy:             noneLive(m),
-		Steps:                    []resource.TestStep{{Config: providerBlock(m, "") + envOnly}},
+		Steps:                    []resource.TestStep{{Config: providerBlock(m) + envOnly}},
 	})
 }
 
-func TestAccProviderAPIKeyFromAnEphemeralVariable(t *testing.T) {
+func TestAccProviderTokenNeverReachesState(t *testing.T) {
 	m, factories := setup(t)
-	t.Setenv("TF_VAR_pinecone_api_key", mock.CustomerAPIKey)
-	config := `
-variable "pinecone_api_key" {
-  type      = string
-  ephemeral = true
-  sensitive = true
-}
-` + providerBlock(m, "api_key = var.pinecone_api_key") + envOnly
+	token, err := os.ReadFile(os.Getenv("PINECONE_ACCESS_TOKEN_FILE"))
+	if err != nil {
+		t.Fatal(err)
+	}
 	resource.Test(t, resource.TestCase{
 		ProtoV6ProviderFactories: factories,
 		CheckDestroy:             noneLive(m),
 		Steps: []resource.TestStep{{
-			Config: config,
+			Config: providerBlock(m) + environment,
 			Check: func(s *terraform.State) error {
 				for addr, rs := range s.RootModule().Resources {
 					for k, v := range rs.Primary.Attributes {
-						if v == mock.CustomerAPIKey {
-							return fmt.Errorf("%s.%s holds the customer's API key", addr, k)
+						if strings.Contains(v, string(token)) {
+							return fmt.Errorf("%s.%s holds the access token", addr, k)
 						}
 					}
 				}
@@ -175,31 +208,56 @@ variable "pinecone_api_key" {
 	})
 }
 
-func TestAccProviderMissingAPIKeyIsRefused(t *testing.T) {
+func TestAccProviderNeedsATokenOnlyToCall(t *testing.T) {
 	m, factories := setup(t)
-	t.Setenv("PINECONE_API_KEY", "")
+	t.Setenv("PINECONE_ACCESS_TOKEN_FILE", "")
 	resource.Test(t, resource.TestCase{
 		ProtoV6ProviderFactories: factories,
-		Steps: []resource.TestStep{{
-			Config:      providerBlock(m, "") + envOnly,
-			ExpectError: regexp.MustCompile(`Missing Pinecone API key`),
-		}},
+		Steps: []resource.TestStep{
+			{Config: providerBlock(m) + envOnly, PlanOnly: true, ExpectNonEmptyPlan: true},
+			{Config: providerBlock(m) + envOnly, ExpectError: regexp.MustCompile("no Pinecone access token: set PINECONE_ACCESS_TOKEN_FILE")},
+		},
 	})
 	if n := len(m.Calls()); n != 0 {
 		t.Errorf("%d calls reached the mock", n)
 	}
 }
 
+func TestAccProviderRefusesBeforeAnyCall(t *testing.T) {
+	cases := map[string]struct {
+		org, static, want string
+	}{
+		"a token of another organization": {org: "org-2", want: `organization "org-1",\s+not organization_id "org-2"`},
+		"both token variables":            {org: mock.Org, static: "x", want: `Ambiguous Pinecone access token`},
+	}
+	for name, c := range cases {
+		t.Run(name, func(t *testing.T) {
+			m, factories := setup(t)
+			t.Setenv("PINECONE_ACCESS_TOKEN", c.static)
+			resource.Test(t, resource.TestCase{
+				ProtoV6ProviderFactories: factories,
+				Steps: []resource.TestStep{{
+					Config:      providerBlockFor(m, c.org) + envOnly,
+					ExpectError: regexp.MustCompile(c.want),
+				}},
+			})
+			if n := len(m.Calls()); n != 0 {
+				t.Errorf("%d calls reached the mock", n)
+			}
+		})
+	}
+}
+
 func TestAccProviderDeleteCountsAbsentAsDeleted(t *testing.T) {
 	m, factories := setup(t)
-	config := withKey(m) + environment
+	config := providerBlock(m) + environment
 	resource.Test(t, resource.TestCase{
 		ProtoV6ProviderFactories: factories,
 		Steps: []resource.TestStep{
 			{Config: config},
 			{
 				PreConfig: func() {
-					for _, r := range []string{mock.AMPDelete, mock.DNSDelete, mock.DatadogDelete, mock.ProjectDelete, mock.SADelete, mock.CpgwDelete, mock.EnvDelete} {
+					for _, r := range []string{mock.AMPDelete, mock.DNSDelete, mock.EnvDelete} {
 						m.Fail(r, http.StatusNotFound)
 					}
 				},
@@ -212,10 +270,9 @@ func TestAccProviderDeleteCountsAbsentAsDeleted(t *testing.T) {
 
 func TestAccProviderRefusesCleartextEndpoints(t *testing.T) {
 	cases := map[string]struct {
-		api, auth0, env, want string
+		api, env, want string
 	}{
 		"api_url":                {api: "http://api.example.invalid", want: `Insecure api_url`},
-		"auth0_domain":           {auth0: "http://login.example.invalid", want: `Insecure auth0_domain`},
 		"PINECONE_API_URL":       {env: "http://api.example.invalid", want: `Insecure api_url`},
 		"a URL without a scheme": {api: "api.example.invalid", want: `isn't an absolute URL`},
 	}
@@ -223,14 +280,14 @@ func TestAccProviderRefusesCleartextEndpoints(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			m, factories := setup(t)
 			t.Setenv("PINECONE_API_URL", c.env)
-			block := fmt.Sprintf("provider \"pineconebyoc\" {\n  auth0_domain = %q\n  api_key = %q\n", cmp.Or(c.auth0, m.URL), mock.CustomerAPIKey)
+			block := "provider \"pineconebyoc\" {\n"
 			if c.env == "" {
 				block += fmt.Sprintf("  api_url = %q\n", cmp.Or(c.api, m.URL))
 			}
 			resource.Test(t, resource.TestCase{
 				ProtoV6ProviderFactories: factories,
 				Steps: []resource.TestStep{{
-					Config:      block + "}\n" + envOnly,
+					Config:      block + "}\n" + clusterLocals(m) + envOnly,
 					ExpectError: regexp.MustCompile(c.want),
 				}},
 			})

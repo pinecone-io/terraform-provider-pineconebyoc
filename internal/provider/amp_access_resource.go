@@ -19,7 +19,8 @@ type ampAccessResource struct{ c *client.Client }
 
 type ampAccessModel struct {
 	ID                     types.String `tfsdk:"id"`
-	CpgwAPIKey             types.String `tfsdk:"cpgw_api_key"`
+	OrgID                  types.String `tfsdk:"org_id"`
+	EnvID                  types.String `tfsdk:"environment_id"`
 	WorkloadRoleARN        types.String `tfsdk:"workload_role_arn"`
 	PineconeRoleARN        types.String `tfsdk:"pinecone_role_arn"`
 	AMPRemoteWriteEndpoint types.String `tfsdk:"amp_remote_write_endpoint"`
@@ -41,12 +42,9 @@ func (r *ampAccessResource) Schema(_ context.Context, _ resource.SchemaRequest, 
 	resp.Schema = schema.Schema{
 		Description: "The `pineconebyoc_amp_access` resource lets the environment's Prometheus write metrics to Pinecone's Amazon Managed Service for Prometheus (AMP).",
 		Attributes: map[string]schema.Attribute{
-			"id": schema.StringAttribute{Computed: true, Description: "The workload role the access was granted to."},
-			"cpgw_api_key": schema.StringAttribute{
-				Required: true, Sensitive: true,
-				PlanModifiers: []planmodifier.String{stringplanmodifier.RequiresReplace()},
-				Description:   "The environment's `cpgw_api_key`. Changing it forces a new resource.",
-			},
+			"id":             schema.StringAttribute{Computed: true, Description: "The workload role the access was granted to."},
+			"org_id":         orgIDAttribute([]planmodifier.String{stringplanmodifier.RequiresReplace()}),
+			"environment_id": environmentIDAttribute([]planmodifier.String{stringplanmodifier.RequiresReplace()}),
 			"workload_role_arn": schema.StringAttribute{
 				Required:    true,
 				Description: "ARN of the environment's metrics ingest role. Updates in place.",
@@ -69,7 +67,7 @@ func (r *ampAccessResource) grant(ctx context.Context, m *ampAccessModel) error 
 			}
 		}
 		var a client.AMPAccess
-		a, err = r.c.CreateAMPAccess(ctx, m.CpgwAPIKey.ValueString(), m.WorkloadRoleARN.ValueString())
+		a, err = r.c.CreateAMPAccess(ctx, m.OrgID.ValueString(), m.EnvID.ValueString(), m.WorkloadRoleARN.ValueString())
 		if err == nil {
 			m.ID = m.WorkloadRoleARN
 			m.PineconeRoleARN = types.StringValue(a.PineconeRoleARN)
@@ -118,7 +116,7 @@ func (r *ampAccessResource) Delete(ctx context.Context, req resource.DeleteReque
 	if resp.Diagnostics.HasError() {
 		return
 	}
-	if err := r.c.DeleteAMPAccess(ctx, m.CpgwAPIKey.ValueString()); err != nil {
+	if err := r.c.DeleteAMPAccess(ctx, m.OrgID.ValueString(), m.EnvID.ValueString()); err != nil {
 		resp.Diagnostics.AddError("pineconebyoc_amp_access: delete", err.Error())
 	}
 }

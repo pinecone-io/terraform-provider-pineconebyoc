@@ -3,7 +3,7 @@
 ## Requirements
 
 - [Go](https://go.dev/doc/install), at the version in `go.mod`
-- [Terraform](https://developer.hashicorp.com/terraform/install) 1.10 or later, or [OpenTofu](https://opentofu.org/docs/intro/install/) 1.11 or later
+- [Terraform](https://developer.hashicorp.com/terraform/install) 1.11 or later, or [OpenTofu](https://opentofu.org/docs/intro/install/) 1.11 or later
 - [Docker](https://docs.docker.com/get-docker/), for the pinned golangci-lint and goreleaser images
 - [just](https://github.com/casey/just), optional. Each recipe is one command you can run by hand.
 
@@ -30,7 +30,7 @@ scripts/local-mirror.sh            # or: just local-mirror
 export TF_CLI_CONFIG_FILE="$PWD/.local-mirror/terraformrc"
 ```
 
-It builds version 0.1.0 into `.local-mirror/` (`--version` and `--dir` change them), and rebuilds only when the source changes. After a rebuild, delete the root's `.terraform.lock.hcl`: the version is the same but the checksum isn't. OpenTofu reads the same file.
+It builds version 0.2.0 into `.local-mirror/` (`--version` and `--dir` change them), and rebuilds only when the source changes. After a rebuild, delete the root's `.terraform.lock.hcl`: the version is the same but the checksum isn't. OpenTofu reads the same file.
 
 For a quick edit loop, `dev_overrides` skips `terraform init`:
 
@@ -96,9 +96,11 @@ CI fails if `docs/` doesn't match the generated output.
 | --- | --- |
 | `main.go` | Entry point, version ldflags, `go:generate` for the docs |
 | `internal/provider/` | The provider, one file per resource, schema tests, acceptance tests against the mock |
-| `internal/client/` | Calls to the Pinecone API and Auth0, retries, User-Agent |
+| `internal/client/` | Calls to the Pinecone API, retries, User-Agent |
+| `internal/accesstoken/` | Reads the user's access token for each call |
+| `internal/issuer/` | Asks the customer's cluster for the proof of its issuer |
 | `internal/delegation/` | The wait until the parent zone serves a DNS delegation |
-| `internal/mock/` | An in-process mock of the Pinecone API and Auth0, for tests only |
+| `internal/mock/` | An in-process mock of the Pinecone API and a Kubernetes API, for tests only |
 | `examples/`, `templates/` | Inputs to the generated docs |
 | `docs/` | Generated. Never edited by hand. |
 | `scripts/local-mirror.sh` | Local filesystem mirror for roots on this machine |

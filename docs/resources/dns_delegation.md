@@ -26,9 +26,10 @@ resource "aws_route53_zone" "environment" {
 }
 
 resource "pineconebyoc_dns_delegation" "this" {
-  cpgw_api_key = pineconebyoc_environment.this.cpgw_api_key
-  subdomain    = pineconebyoc_environment.this.subdomain
-  name_servers = aws_route53_zone.environment.name_servers
+  org_id         = pineconebyoc_environment.this.org_id
+  environment_id = pineconebyoc_environment.this.id
+  subdomain      = pineconebyoc_environment.this.subdomain
+  name_servers   = aws_route53_zone.environment.name_servers
 }
 ```
 
@@ -37,8 +38,9 @@ resource "pineconebyoc_dns_delegation" "this" {
 
 ### Required
 
-- `cpgw_api_key` (String, Sensitive) The environment's `cpgw_api_key`. Changing it forces a new resource.
+- `environment_id` (String) `pineconebyoc_environment.id`. Changing it forces a new resource.
 - `name_servers` (List of String) Name servers of the environment's DNS zone. Updates in place.
+- `org_id` (String) `pineconebyoc_environment.org_id`. The provider refuses a token of another organization. Changing it forces a new resource.
 - `subdomain` (String) The environment's `subdomain`. Changing it forces a new resource.
 
 ### Read-Only

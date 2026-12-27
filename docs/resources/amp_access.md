@@ -16,7 +16,8 @@ Pinecone trusts `workload_role_arn` and returns `pinecone_role_arn`. Allow the w
 
 ```terraform
 resource "pineconebyoc_amp_access" "this" {
-  cpgw_api_key      = pineconebyoc_environment.this.cpgw_api_key
+  org_id            = pineconebyoc_environment.this.org_id
+  environment_id    = pineconebyoc_environment.this.id
   workload_role_arn = aws_iam_role.amp_ingest.arn
 }
 
@@ -41,7 +42,8 @@ resource "aws_iam_role_policy" "assume_pinecone_role" {
 
 ### Required
 
-- `cpgw_api_key` (String, Sensitive) The environment's `cpgw_api_key`. Changing it forces a new resource.
+- `environment_id` (String) `pineconebyoc_environment.id`. Changing it forces a new resource.
+- `org_id` (String) `pineconebyoc_environment.org_id`. The provider refuses a token of another organization. Changing it forces a new resource.
 - `workload_role_arn` (String) ARN of the environment's metrics ingest role. Updates in place.
 
 ### Read-Only
