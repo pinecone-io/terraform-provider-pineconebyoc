@@ -65,12 +65,12 @@ func TestAccDNSDelegationNameServersChangeInPlace(t *testing.T) {
 		},
 		Steps: []resource.TestStep{
 			{
-				Config: withKey(m) + environment,
+				Config: providerBlock(m) + environment,
 				Check:  waitedAfterPosting(m, "ns-1.example", "ns-2.example"),
 			},
 			{
 				PreConfig: m.ResetCalls,
-				Config:    withKey(m) + changed,
+				Config:    providerBlock(m) + changed,
 				ConfigPlanChecks: resource.ConfigPlanChecks{PreApply: []plancheck.PlanCheck{
 					plancheck.ExpectResourceAction(envAddr, plancheck.ResourceActionNoop),
 					plancheck.ExpectResourceAction(dnsAddr, plancheck.ResourceActionUpdate),
@@ -95,7 +95,7 @@ func TestAccDNSDelegationNameServersChangeInPlace(t *testing.T) {
 // The certificate stand-in forces create_before_destroy onto the delegation, which would then delete what it reposted.
 func TestAccDNSDelegationFailedWaitKeepsTheDelegation(t *testing.T) {
 	m, factories := setup(t)
-	config := withKey(m) + validationTimeout(environment) + `
+	config := providerBlock(m) + validationTimeout(environment) + `
 resource "terraform_data" "certificate" {
   input = pineconebyoc_dns_delegation_validation.this.fqdn
 
@@ -128,12 +128,12 @@ resource "terraform_data" "certificate" {
 
 func TestAccDNSDelegationValidationWaitsAgainAfterAFailedUpdate(t *testing.T) {
 	m, factories := setup(t)
-	changed := withKey(m) + validationTimeout(strings.Replace(environment, `["ns-1.example", "ns-2.example"]`, `["ns-3.example"]`, 1))
+	changed := providerBlock(m) + validationTimeout(strings.Replace(environment, `["ns-1.example", "ns-2.example"]`, `["ns-3.example"]`, 1))
 	resource.Test(t, resource.TestCase{
 		ProtoV6ProviderFactories: factories,
 		CheckDestroy:             noneLive(m),
 		Steps: []resource.TestStep{
-			{Config: withKey(m) + environment},
+			{Config: providerBlock(m) + environment},
 			{
 				PreConfig:   func() { m.HoldDelegations(true) },
 				Config:      changed,

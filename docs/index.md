@@ -18,36 +18,25 @@ terraform {
   required_providers {
     pineconebyoc = {
       source  = "pinecone-io/pineconebyoc"
-      version = "~> 0.1.0"
+      version = "~> 0.2.0"
     }
   }
 }
 
-# Reads the API key from PINECONE_API_KEY.
-provider "pineconebyoc" {}
+# Reads the user's access token from PINECONE_ACCESS_TOKEN_FILE, which `pc byoc` sets.
+provider "pineconebyoc" {
+  organization_id = "your-organization-id"
+}
 ```
 
 ## Authentication
 
-The provider needs the [API key](https://docs.pinecone.io/admin/projects/manage-api-keys) of the Pinecone project that registers the environment. It reads it from `PINECONE_API_KEY`, or from `api_key` set to an ephemeral value. Don't pass the key as a plain variable: it would be stored in saved plans.
-
-Ephemeral values need Terraform 1.10 or later, or OpenTofu 1.11 or later. For example, from AWS Secrets Manager:
-
-```terraform
-ephemeral "aws_secretsmanager_secret_version" "pinecone" {
-  secret_id = "pinecone/byoc/api-key"
-}
-
-provider "pineconebyoc" {
-  api_key = ephemeral.aws_secretsmanager_secret_version.pinecone.secret_string
-}
-```
-
-`api_url` and `auth0_domain` default to Pinecone's endpoints. Leave them unset.
+The provider authenticates as the organization owner or manager logged in to the Pinecone CLI (`pc`). See [Bring your own cloud](https://docs.pinecone.io/guides/production/bring-your-own-cloud).
 
 ## Resources
 
-- `pineconebyoc_environment` registers the environment and mints its credentials. Create it first.
+- `pineconebyoc_environment_name` draws the environment's name.
+- `pineconebyoc_environment` registers the environment once its cluster exists.
 - `pineconebyoc_dns_delegation` delegates the environment's subdomain of `pinecone.io`. Only for environments on Pinecone's domain.
 - `pineconebyoc_dns_delegation_validation` waits until the parent zone serves that delegation. Request certificates through it.
 - `pineconebyoc_amp_access` lets the environment's Prometheus write to Pinecone's AMP.
@@ -57,6 +46,5 @@ provider "pineconebyoc" {
 
 ### Optional
 
-- `api_key` (String, Sensitive) API key of the Pinecone project that registers the environment. Defaults to `PINECONE_API_KEY`. Set it only from an ephemeral value, so it never reaches a saved plan.
 - `api_url` (String) Pinecone API URL, over https. Defaults to https://api.pinecone.io.
-- `auth0_domain` (String) Auth0 domain that issues service account tokens, over https. Defaults to https://login.pinecone.io.
+- `organization_id` (String) Pinecone organization the access token must belong to. The provider refuses a token of another organization before it calls Pinecone.

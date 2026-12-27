@@ -3,21 +3,37 @@
 page_title: "pineconebyoc_environment Resource - terraform-provider-pineconebyoc"
 subcategory: ""
 description: |-
-  The pineconebyoc_environment resource registers a BYOC environment with Pinecone and mints the credentials it runs on. Changing any argument forces a new resource.
+  The pineconebyoc_environment resource registers a BYOC environment with Pinecone once its cluster exists. Changing any argument but the write-only ones forces a new resource.
 ---
 
 # pineconebyoc_environment (Resource)
 
-The `pineconebyoc_environment` resource registers a BYOC environment with Pinecone and mints the credentials it runs on. Changing any argument forces a new resource.
+The `pineconebyoc_environment` resource registers a BYOC environment with Pinecone once its cluster exists. Changing any argument but the write-only ones forces a new resource.
 
-It mints a Pinecone API key (`cpgw_api_key`), a service account, the `__SLI__` project and its key, and a Datadog API key. Create it before any cloud resource: `environment_name` names them. Learn more about BYOC in the [docs](https://docs.pinecone.io/guides/production/bring-your-own-cloud).
+No secret reaches state. Learn more about BYOC in the [docs](https://docs.pinecone.io/guides/production/bring-your-own-cloud).
 
 ## Example Usage
 
 ```terraform
-resource "pineconebyoc_environment" "this" {
+resource "pineconebyoc_environment_name" "this" {
   cloud  = "aws"
   region = "us-east-1"
+}
+
+ephemeral "aws_eks_cluster_auth" "this" {
+  name = aws_eks_cluster.this.name
+}
+
+resource "pineconebyoc_environment" "this" {
+  cloud            = pineconebyoc_environment_name.this.cloud
+  region           = pineconebyoc_environment_name.this.region
+  environment_name = pineconebyoc_environment_name.this.name
+  org_id           = pineconebyoc_environment_name.this.org_id
+  issuer_url       = aws_eks_cluster.this.identity[0].oidc[0].issuer
+
+  cluster_host_wo           = aws_eks_cluster.this.endpoint
+  cluster_ca_certificate_wo = base64decode(aws_eks_cluster.this.certificate_authority[0].data)
+  cluster_token_wo          = ephemeral.aws_eks_cluster_auth.this.token
 
   # Defaults, shown for reference.
   is_public_endpoint_enabled = true
@@ -32,7 +48,15 @@ resource "pineconebyoc_environment" "this" {
 
 ### Required
 
+> **NOTE**: [Write-only arguments](https://developer.hashicorp.com/terraform/language/resources/ephemeral#write-only-arguments) are supported in Terraform 1.11 and later.
+
 - `cloud` (String) Cloud provider: `aws`, `gcp` or `azure`.
+- `cluster_ca_certificate_wo` (String, [Write-only](https://developer.hashicorp.com/terraform/language/resources/ephemeral#write-only-arguments)) PEM CA certificate of the cluster's Kubernetes API.
+- `cluster_host_wo` (String, [Write-only](https://developer.hashicorp.com/terraform/language/resources/ephemeral#write-only-arguments)) The cluster's Kubernetes API URL. The provider asks it for a proof that the issuer is this cluster's.
+- `cluster_token_wo` (String, Sensitive, [Write-only](https://developer.hashicorp.com/terraform/language/resources/ephemeral#write-only-arguments)) Token for the cluster's Kubernetes API, such as `ephemeral.aws_eks_cluster_auth.this.token`. It must allow creating a token for `kube-system/default`.
+- `environment_name` (String) `pineconebyoc_environment_name.name`, such as `aws-us-east-1-ab12.byoc`.
+- `issuer_url` (String) The cluster's OIDC issuer, with `https://`. Pinecone trusts the cluster's workloads by it.
+- `org_id` (String) `pineconebyoc_environment_name.org_id`. The provider refuses a token of another organization.
 - `region` (String) Cloud region of the environment.
 
 ### Optional
@@ -43,21 +67,9 @@ resource "pineconebyoc_environment" "this" {
 ### Read-Only
 
 - `api_url` (String) The provider's `api_url` when the environment was created.
-- `cpgw_api_key` (String, Sensitive) API key the environment calls Pinecone with. It also authorizes `pineconebyoc_dns_delegation` and `pineconebyoc_amp_access`.
-- `cpgw_api_key_id` (String) ID of `cpgw_api_key`.
-- `datadog_api_key` (String, Sensitive) The environment's Datadog key.
-- `datadog_key_id` (String) ID of the environment's Datadog key.
 - `environment_fqdn` (String) `<environment_name>.<domain>`.
-- `environment_name` (String) Environment name, such as `aws-us-east-1-ab12.byoc`. Cloud resource names derive from it.
 - `gcp_project` (String) Pinecone's GCP project the environment reports to.
 - `id` (String) Environment ID.
-- `org_id` (String) Organization the API key belongs to.
 - `org_name` (String) Organization name at creation. A later rename doesn't reach the environment.
-- `service_account_client_id` (String) Client ID of the environment's service account.
-- `service_account_client_secret` (String, Sensitive) Client secret of the environment's service account.
-- `service_account_id` (String) ID of the environment's service account.
-- `sli_api_key` (String, Sensitive) ProjectEditor API key of the `__SLI__` project, for the environment's availability checks.
-- `sli_api_key_id` (String) ID of `sli_api_key`.
-- `sli_project_id` (String) ID of the environment's `__SLI__` project.
 - `subdomain` (String) `environment_name` without `.byoc`. The input of `pineconebyoc_dns_delegation`.
 

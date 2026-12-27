@@ -21,9 +21,9 @@ func TestAccAMPAccessRoleChangesInPlace(t *testing.T) {
 		ProtoV6ProviderFactories: factories,
 		CheckDestroy:             noneLive(m),
 		Steps: []resource.TestStep{
-			{Config: withKey(m) + environment},
+			{Config: providerBlock(m) + environment},
 			{
-				Config: withKey(m) + changed,
+				Config: providerBlock(m) + changed,
 				ConfigPlanChecks: resource.ConfigPlanChecks{PreApply: []plancheck.PlanCheck{
 					plancheck.ExpectResourceAction(envAddr, plancheck.ResourceActionNoop),
 					plancheck.ExpectResourceAction(dnsAddr, plancheck.ResourceActionNoop),
@@ -51,7 +51,7 @@ func TestAccAMPAccessRetriesWhileIAMPropagates(t *testing.T) {
 		Steps: []resource.TestStep{{
 			// Four calls per attempt, so six failures land in the second attempt.
 			PreConfig: func() { m.FailTimes(mock.AMPCreate, http.StatusInternalServerError, 6) },
-			Config:    withKey(m) + environment,
+			Config:    providerBlock(m) + environment,
 			Check:     resource.TestCheckResourceAttrSet(ampAddr, "pinecone_role_arn"),
 		}},
 	})
@@ -64,7 +64,7 @@ func TestAccAMPAccessStopsOnAClientError(t *testing.T) {
 		Steps: []resource.TestStep{
 			{
 				PreConfig:   func() { m.Fail(mock.AMPCreate, http.StatusBadRequest) },
-				Config:      withKey(m) + environment,
+				Config:      providerBlock(m) + environment,
 				ExpectError: regexp.MustCompile(`amp-access: HTTP 400`),
 			},
 			{
@@ -80,7 +80,7 @@ func TestAccAMPAccessStopsOnAClientError(t *testing.T) {
 					}
 					m.Clear()
 				},
-				Config: withKey(m) + environment,
+				Config: providerBlock(m) + environment,
 			},
 		},
 	})

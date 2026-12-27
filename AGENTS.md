@@ -4,7 +4,7 @@ Guidance for AI coding agents working in this repository. For human-facing setup
 
 ## Overview
 
-The Terraform provider for Pinecone BYOC (`pinecone-io/pineconebyoc`), written in Go on the [Terraform Plugin Framework](https://developer.hashicorp.com/terraform/plugin/framework) with its own small HTTP client. Its resources are `pineconebyoc_environment`, `pineconebyoc_dns_delegation` and `pineconebyoc_amp_access`. The BYOC Terraform module is its only caller.
+The Terraform provider for Pinecone BYOC (`pinecone-io/pineconebyoc`), written in Go on the [Terraform Plugin Framework](https://developer.hashicorp.com/terraform/plugin/framework) with its own small HTTP client. Its resources are `pineconebyoc_environment_name`, `pineconebyoc_environment`, `pineconebyoc_dns_delegation` and `pineconebyoc_amp_access`. The BYOC Terraform module is its only caller.
 
 ## Commands
 
@@ -20,7 +20,7 @@ Run all of them before you call a change done. CI also runs govulncheck.
 
 ### Acceptance tests
 
-The acceptance tests run against `internal/mock`, never against Pinecone, and need no credentials. `hostGuard` in `provider_test.go` fails any test that calls a host other than the mock, and `setup(t)` has the mock stand in for public DNS. Start every new test with `setup(t)`.
+The acceptance tests run against `internal/mock`, never against Pinecone, and need no credentials. `hostGuard` in `provider_test.go` fails any test that calls a host other than the mock and its fake cluster, and `setup(t)` has the mock stand in for public DNS. Start every new test with `setup(t)`.
 
 ## Generated docs
 
@@ -38,10 +38,10 @@ The acceptance tests run against `internal/mock`, never against Pinecone, and ne
 
 ## Secrets
 
-The provider handles live credentials: the customer's API key and every key the environment mints.
+The provider handles live credentials: the user's access token, and the cluster's token and proof.
 
 - An error carries only the server's `message` field, never a response body, which can echo the request.
-- The Auth0 token call reports only its route and status. Its request carries the client secret.
+- An access token error names the variable it came from, never the token.
 - Never log a request, a header or a credential.
 - Keep fabricated keys in tests under 20 characters.
 - Never commit credentials. `.env` is gitignored for local secrets.

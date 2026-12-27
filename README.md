@@ -11,8 +11,8 @@ by contacting us.
 
 ## Requirements
 
-- [Terraform](https://developer.hashicorp.com/terraform/install) 1.10 or later, or
-  [OpenTofu](https://opentofu.org/docs/intro/install/) 1.11 or later. The BYOC module needs Terraform 1.11 or later
+- [Terraform](https://developer.hashicorp.com/terraform/install) or [OpenTofu](https://opentofu.org/docs/intro/install/)
+  1.11 or later, for write-only attributes. The BYOC module needs the same
   ([compatibility](https://github.com/pinecone-io/terraform-pinecone-byoc#compatibility)).
 
 ## Installing the provider
@@ -28,14 +28,14 @@ terraform {
   required_providers {
     pineconebyoc = {
       source  = "pinecone-io/pineconebyoc"
-      version = "~> 0.1.0"
+      version = "~> 0.2.0"
     }
   }
 }
 
 provider "pineconebyoc" {}
 
-resource "pineconebyoc_environment" "this" {
+resource "pineconebyoc_environment_name" "this" {
   cloud  = "aws"
   region = "us-east-1"
 }
@@ -43,15 +43,15 @@ resource "pineconebyoc_environment" "this" {
 
 ### Authentication
 
-The provider reads the API key of the Pinecone project that registers the environment from
-`PINECONE_API_KEY`, or from `api_key` set to an ephemeral value. See
-[Authentication](docs/index.md#authentication).
+The provider authenticates as the organization owner or manager logged in to the Pinecone CLI (`pc`). See
+[Bring your own cloud](https://docs.pinecone.io/guides/production/bring-your-own-cloud).
 
 ### Resources
 
 | Resource | Purpose |
 | --- | --- |
-| [`pineconebyoc_environment`](docs/resources/environment.md) | Registers the environment and mints its credentials |
+| [`pineconebyoc_environment_name`](docs/resources/environment_name.md) | Draws the environment's name, which the cloud resources take |
+| [`pineconebyoc_environment`](docs/resources/environment.md) | Registers the environment once its cluster exists |
 | [`pineconebyoc_dns_delegation`](docs/resources/dns_delegation.md) | Delegates the environment's subdomain of `pinecone.io` |
 | [`pineconebyoc_dns_delegation_validation`](docs/resources/dns_delegation_validation.md) | Waits until the parent zone serves the delegation |
 | [`pineconebyoc_amp_access`](docs/resources/amp_access.md) | Lets the environment's Prometheus write to Pinecone's AMP |

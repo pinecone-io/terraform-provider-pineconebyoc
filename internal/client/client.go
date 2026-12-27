@@ -10,6 +10,8 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
+	"slices"
 	"strings"
 	"time"
 )
@@ -17,14 +19,13 @@ import (
 const HostedDomain = "pinecone.io"
 
 type Client struct {
-	APIURL      string
-	Auth0Domain string
-	// The customer's Pinecone API key. Only the bootstrap routes take it.
-	APIKey     string
-	GlobalEnv  string
-	GCPProject string
-	UserAgent  string
-	HTTP       *http.Client
+	APIURL string
+	// AccessToken is asked before every call, retries included: a run outlives a token.
+	AccessToken func(ctx context.Context, org string) (string, error)
+	GlobalEnv   string
+	GCPProject  string
+	UserAgent   string
+	HTTP        *http.Client
 
 	// Every 5xx is retried three times, after 2, 4 and 8 seconds.
 	Retries        int
@@ -49,9 +50,28 @@ func IsNotFound(err error) bool {
 	return errors.As(err, &e) && e.Status == http.StatusNotFound
 }
 
+func IsConflict(err error) bool {
+	var e *APIError
+	return errors.As(err, &e) && e.Status == http.StatusConflict
+}
+
 func IsServerError(err error) bool {
 	var e *APIError
 	return errors.As(err, &e) && e.Status >= 500 && e.Status <= 599
+}
+
+// noAnswerError is a call that may have reached the server.
+type noAnswerError struct {
+	route string
+	err   error
+}
+
+func (e *noAnswerError) Error() string { return e.route + ": " + e.err.Error() }
+func (e *noAnswerError) Unwrap() error { return e.err }
+
+func isNoAnswer(err error) bool {
+	var e *noAnswerError
+	return errors.As(err, &e)
 }
 
 func ignoreNotFound(err error) error {
@@ -72,28 +92,37 @@ func (c *Client) Backoff(ctx context.Context, attempt int) error {
 	}
 }
 
-type auth func(*http.Request)
+type auth func(*http.Request) error
 
-func apiKey(key string) auth {
-	return func(r *http.Request) { r.Header.Set("Api-Key", key) }
-}
-
-func bearer(jwt string) auth {
-	return func(r *http.Request) {
+func (c *Client) user(org string) auth {
+	return func(r *http.Request) error {
+		if c.AccessToken == nil {
+			return errors.New("no Pinecone access token source")
+		}
+		jwt, err := c.AccessToken(r.Context(), org)
+		if err != nil {
+			return err
+		}
 		r.Header.Set("Authorization", "Bearer "+jwt)
-		r.Header.Set("X-Pinecone-Api-Version", "unstable")
+		return nil
 	}
 }
 
 func (c *Client) bootstrapURL() string { return c.APIURL + "/internal/cpgw/infra/bootstrap" }
-func (c *Client) infraURL() string     { return c.APIURL + "/internal/cpgw/infra" }
-func (c *Client) mgmtURL() string      { return c.APIURL + "/management" }
+
+func (c *Client) envURL(envID string) string {
+	return c.APIURL + "/internal/cpgw/infra/environments/" + url.PathEscape(envID)
+}
 
 func (c *Client) do(ctx context.Context, method, url string, a auth, in, out any) error {
+	return c.doWhile(ctx, IsServerError, method, url, a, in, out)
+}
+
+func (c *Client) doWhile(ctx context.Context, retry func(error) bool, method, url string, a auth, in, out any) error {
 	var err error
 	for attempt := 0; ; attempt++ {
 		err = c.once(ctx, method, url, a, in, out)
-		if !IsServerError(err) || attempt >= c.Retries {
+		if !retry(err) || attempt >= c.Retries {
 			return err
 		}
 		if werr := c.Backoff(ctx, attempt); werr != nil {
@@ -120,24 +149,26 @@ func (c *Client) once(ctx context.Context, method, url string, a auth, in, out a
 		req.Header.Set("User-Agent", c.UserAgent)
 	}
 	if a != nil {
-		a(req)
+		if err := a(req); err != nil {
+			return err
+		}
 	}
 	hc := http.Client{Timeout: time.Minute}
 	if c.HTTP != nil {
 		hc = *c.HTTP
 	}
-	// Go forwards Api-Key and the request body to another host on a redirect. Pinecone's API never redirects.
+	// Go forwards the request body to another host on a redirect. Pinecone's API never redirects.
 	hc.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 	route := method + " " + strings.TrimPrefix(url, c.APIURL)
 	resp, err := hc.Do(req)
 	if err != nil {
 		// The transport error can carry the URL but never a header, so it holds no credential.
-		return fmt.Errorf("%s: %w", route, err)
+		return &noAnswerError{route, err}
 	}
 	defer func() { _ = resp.Body.Close() }()
 	raw, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
 	if err != nil {
-		return err
+		return &noAnswerError{route, err}
 	}
 	if resp.StatusCode < 200 || resp.StatusCode > 299 {
 		return &APIError{Status: resp.StatusCode, Route: route, Message: errorMessage(raw)}
@@ -167,10 +198,33 @@ func errorMessage(raw []byte) string {
 			msg, _ = m["message"].(string)
 		}
 	}
+	if msg == "" {
+		msg = taggedError(raw)
+	}
 	if len(msg) > 200 {
 		msg = msg[:200]
 	}
 	return msg
+}
+
+// apiErrorKinds are the error kinds that carry a text. Any other field could echo the request.
+var apiErrorKinds = []string{
+	"NotFound", "BadRequest", "Forbidden", "Unauthenticated", "Conflict", "UnprocessableEntity", "Internal",
+	"ServiceUnavailable",
+}
+
+// taggedError reads an error such as {"Forbidden":"OWNER_ROLE_NEEDED"}.
+func taggedError(raw []byte) string {
+	var v map[string]any
+	if json.Unmarshal(raw, &v) != nil || len(v) != 1 {
+		return ""
+	}
+	for kind, detail := range v {
+		if s, ok := detail.(string); ok && slices.Contains(apiErrorKinds, kind) {
+			return kind + ": " + s
+		}
+	}
+	return ""
 }
 
 func missing(route string, fields map[string]string) error {
@@ -182,12 +236,33 @@ func missing(route string, fields map[string]string) error {
 	return nil
 }
 
+type EnvironmentName struct {
+	Name    string `json:"name"`
+	OrgID   string `json:"org_id"`
+	OrgName string `json:"org_name"`
+}
+
+// NewEnvironmentName draws a name no environment has. The server holds nothing for it: a create that
+// finds it taken fails.
+func (c *Client) NewEnvironmentName(ctx context.Context, cloud, region string) (EnvironmentName, error) {
+	var n EnvironmentName
+	in := map[string]string{"cloud": cloud, "region": region, "global_env": c.GlobalEnv}
+	if err := c.do(ctx, http.MethodPost, c.bootstrapURL()+"/environment-names", c.user(""), in, &n); err != nil {
+		return n, err
+	}
+	return n, missing("new environment name", map[string]string{"name": n.Name, "org_id": n.OrgID, "org_name": n.OrgName})
+}
+
 type CreateEnvironmentRequest struct {
 	Cloud                   string  `json:"cloud"`
 	Region                  string  `json:"region"`
 	GlobalEnv               string  `json:"global_env"`
 	IsPublicEndpointEnabled bool    `json:"is_public_endpoint_enabled"`
 	Domain                  *string `json:"domain,omitempty"`
+	Name                    string  `json:"name"`
+	Issuer                  string  `json:"issuer"`
+	// Proof is a token the cluster minted for Pinecone's audience: it shows the caller controls Issuer.
+	Proof string `json:"proof"`
 }
 
 type Environment struct {
@@ -198,13 +273,24 @@ type Environment struct {
 	Domain  *string `json:"domain"`
 }
 
-func (c *Client) CreateEnvironment(ctx context.Context, in CreateEnvironmentRequest) (Environment, error) {
+// CreateEnvironment refuses a token of another organization than org's: the drawn name and the
+// cloud resources named after it belong to org. A repeated create answers the environment it made, so it
+// also retries a lost answer.
+func (c *Client) CreateEnvironment(ctx context.Context, org string, in CreateEnvironmentRequest) (Environment, error) {
 	var env Environment
-	if err := c.do(ctx, http.MethodPost, c.bootstrapURL()+"/environments", apiKey(c.APIKey), in, &env); err != nil {
+	retry := func(err error) bool { return IsServerError(err) || isNoAnswer(err) }
+	if err := c.doWhile(ctx, retry, http.MethodPost, c.bootstrapURL()+"/environments", c.user(org), in, &env); err != nil {
 		return env, err
 	}
+	return env, created(in, env)
+}
+
+func created(in CreateEnvironmentRequest, env Environment) error {
 	if err := missing("create environment", map[string]string{"id": env.ID, "name": env.Name, "org_id": env.OrgID, "org_name": env.OrgName}); err != nil {
-		return env, err
+		return err
+	}
+	if env.Name != in.Name {
+		return fmt.Errorf("control plane named the environment %q, not %q", env.Name, in.Name)
 	}
 	// A control plane that drops the domain advertises index hosts under pinecone.io, which nothing serves.
 	if in.Domain != nil && (env.Domain == nil || *env.Domain != *in.Domain) {
@@ -212,125 +298,14 @@ func (c *Client) CreateEnvironment(ctx context.Context, in CreateEnvironmentRequ
 		if env.Domain != nil {
 			got = *env.Domain
 		}
-		return env, fmt.Errorf("control plane recorded domain %q, expected %q: point api_url at a control plane that records one", got, *in.Domain)
+		return fmt.Errorf("control plane recorded domain %q, expected %q: point api_url at a control plane that records one", got, *in.Domain)
 	}
-	return env, nil
+	return nil
 }
 
 // DeleteEnvironment counts an absent environment as deleted: the control plane answers 200 for one.
-func (c *Client) DeleteEnvironment(ctx context.Context, id string) error {
-	return ignoreNotFound(c.do(ctx, http.MethodDelete, c.bootstrapURL()+"/environments/"+id, apiKey(c.APIKey), nil, nil))
-}
-
-type CpgwAPIKey struct {
-	ID          string `json:"id"`
-	Environment string `json:"environment"`
-	Key         string `json:"key"`
-}
-
-// CreateCpgwAPIKey takes the environment's name, not its id: the API's field is the name.
-func (c *Client) CreateCpgwAPIKey(ctx context.Context, envName string) (CpgwAPIKey, error) {
-	var k CpgwAPIKey
-	if err := c.do(ctx, http.MethodPost, c.bootstrapURL()+"/cpgw-api-keys", apiKey(c.APIKey), map[string]string{"environment": envName}, &k); err != nil {
-		return k, err
-	}
-	return k, missing("create cpgw api key", map[string]string{"id": k.ID, "key": k.Key})
-}
-
-func (c *Client) DeleteCpgwAPIKey(ctx context.Context, id string) error {
-	return ignoreNotFound(c.do(ctx, http.MethodDelete, c.bootstrapURL()+"/cpgw-api-keys/"+id, apiKey(c.APIKey), nil, nil))
-}
-
-type ServiceAccount struct {
-	ID           string `json:"id"`
-	ClientID     string `json:"client_id"`
-	ClientSecret string `json:"client_secret"`
-}
-
-func (c *Client) CreateServiceAccount(ctx context.Context, cpgwKey, name string) (ServiceAccount, error) {
-	var sa ServiceAccount
-	if err := c.do(ctx, http.MethodPost, c.infraURL()+"/service-accounts", apiKey(cpgwKey), map[string]string{"name": name}, &sa); err != nil {
-		return sa, err
-	}
-	return sa, missing("create service account", map[string]string{"id": sa.ID, "client_id": sa.ClientID, "client_secret": sa.ClientSecret})
-}
-
-func (c *Client) DeleteServiceAccount(ctx context.Context, cpgwKey, id string) error {
-	return ignoreNotFound(c.do(ctx, http.MethodDelete, c.infraURL()+"/service-accounts/"+id, apiKey(cpgwKey), nil, nil))
-}
-
-// Token is never retried, and never reports the response body: the request carries the client
-// secret.
-func (c *Client) Token(ctx context.Context, clientID, clientSecret string) (string, error) {
-	in := map[string]string{
-		"client_id":     clientID,
-		"client_secret": clientSecret,
-		"audience":      c.APIURL + "/",
-		"grant_type":    "client_credentials",
-	}
-	var out struct {
-		AccessToken string `json:"access_token"`
-	}
-	err := c.once(ctx, http.MethodPost, c.Auth0Domain+"/oauth/token", func(r *http.Request) { r.Header.Set("cache-control", "no-cache") }, in, &out)
-	var e *APIError
-	if errors.As(err, &e) {
-		return "", &APIError{Status: e.Status, Route: "POST /oauth/token"}
-	}
-	if err != nil {
-		return "", errors.New("POST /oauth/token failed")
-	}
-	if out.AccessToken == "" {
-		return "", errors.New("POST /oauth/token: no access_token")
-	}
-	return out.AccessToken, nil
-}
-
-func (c *Client) CreateProject(ctx context.Context, jwt, orgID, name string) (string, error) {
-	var p struct {
-		ID string `json:"id"`
-	}
-	if err := c.do(ctx, http.MethodPost, c.mgmtURL()+"/organizations/"+orgID+"/projects", bearer(jwt), map[string]string{"name": name}, &p); err != nil {
-		return "", err
-	}
-	return p.ID, missing("create project", map[string]string{"id": p.ID})
-}
-
-type ProjectAPIKey struct {
-	Key struct {
-		ID        string `json:"id"`
-		ProjectID string `json:"project_id"`
-	} `json:"key"`
-	Value string `json:"value"`
-}
-
-func (c *Client) CreateProjectAPIKey(ctx context.Context, jwt, projectID, name string) (ProjectAPIKey, error) {
-	var k ProjectAPIKey
-	body := map[string]any{"name": name, "roles": []string{"ProjectEditor"}}
-	if err := c.do(ctx, http.MethodPost, c.mgmtURL()+"/projects/"+projectID+"/api-keys", bearer(jwt), body, &k); err != nil {
-		return k, err
-	}
-	return k, missing("create api key", map[string]string{"key.id": k.Key.ID, "value": k.Value})
-}
-
-func (c *Client) DeleteProject(ctx context.Context, jwt, projectID string) error {
-	return ignoreNotFound(c.do(ctx, http.MethodDelete, c.mgmtURL()+"/projects/"+projectID, bearer(jwt), nil, nil))
-}
-
-type DatadogKey struct {
-	APIKey string `json:"api_key"`
-	KeyID  string `json:"key_id"`
-}
-
-func (c *Client) CreateDatadogKey(ctx context.Context, cpgwKey string) (DatadogKey, error) {
-	var k DatadogKey
-	if err := c.do(ctx, http.MethodPost, c.infraURL()+"/datadog-credentials", apiKey(cpgwKey), nil, &k); err != nil {
-		return k, err
-	}
-	return k, missing("create datadog key", map[string]string{"api_key": k.APIKey, "key_id": k.KeyID})
-}
-
-func (c *Client) DeleteDatadogKey(ctx context.Context, cpgwKey, keyID string) error {
-	return ignoreNotFound(c.do(ctx, http.MethodPost, c.infraURL()+"/datadog-credentials/delete", apiKey(cpgwKey), map[string]string{"key_id": keyID}, nil))
+func (c *Client) DeleteEnvironment(ctx context.Context, orgID, id string) error {
+	return ignoreNotFound(c.do(ctx, http.MethodDelete, c.bootstrapURL()+"/environments/"+id, c.user(orgID), nil, nil))
 }
 
 type DNSDelegation struct {
@@ -345,17 +320,17 @@ type dnsDelegationRequest struct {
 }
 
 // CreateDNSDelegation is an upsert: an update posts it again with the new name servers.
-func (c *Client) CreateDNSDelegation(ctx context.Context, cpgwKey, subdomain string, nameservers []string) (DNSDelegation, error) {
+func (c *Client) CreateDNSDelegation(ctx context.Context, org, envID, subdomain string, nameservers []string) (DNSDelegation, error) {
 	var d DNSDelegation
-	if err := c.do(ctx, http.MethodPost, c.infraURL()+"/dns-delegation", apiKey(cpgwKey), dnsDelegationRequest{subdomain, nameservers}, &d); err != nil {
+	if err := c.do(ctx, http.MethodPost, c.envURL(envID)+"/dns-delegation", c.user(org), dnsDelegationRequest{subdomain, nameservers}, &d); err != nil {
 		return d, err
 	}
 	d.FQDN = strings.TrimSuffix(d.FQDN, ".")
 	return d, missing("create dns delegation", map[string]string{"fqdn": d.FQDN})
 }
 
-func (c *Client) DeleteDNSDelegation(ctx context.Context, cpgwKey, subdomain string, nameservers []string) error {
-	return ignoreNotFound(c.do(ctx, http.MethodPost, c.infraURL()+"/dns-delegation/delete", apiKey(cpgwKey), dnsDelegationRequest{subdomain, nameservers}, nil))
+func (c *Client) DeleteDNSDelegation(ctx context.Context, org, envID, subdomain string, nameservers []string) error {
+	return ignoreNotFound(c.do(ctx, http.MethodPost, c.envURL(envID)+"/dns-delegation/delete", c.user(org), dnsDelegationRequest{subdomain, nameservers}, nil))
 }
 
 type AMPAccess struct {
@@ -365,14 +340,14 @@ type AMPAccess struct {
 }
 
 // CreateAMPAccess is an upsert: an update posts it again with the new role.
-func (c *Client) CreateAMPAccess(ctx context.Context, cpgwKey, workloadRoleARN string) (AMPAccess, error) {
+func (c *Client) CreateAMPAccess(ctx context.Context, org, envID, workloadRoleARN string) (AMPAccess, error) {
 	var a AMPAccess
-	if err := c.do(ctx, http.MethodPost, c.infraURL()+"/amp-access", apiKey(cpgwKey), map[string]string{"workload_role_arn": workloadRoleARN}, &a); err != nil {
+	if err := c.do(ctx, http.MethodPost, c.envURL(envID)+"/amp-access", c.user(org), map[string]string{"workload_role_arn": workloadRoleARN}, &a); err != nil {
 		return a, err
 	}
 	return a, missing("create amp access", map[string]string{"pinecone_role_arn": a.PineconeRoleARN, "amp_remote_write_endpoint": a.AMPRemoteWriteEndpoint, "amp_region": a.AMPRegion})
 }
 
-func (c *Client) DeleteAMPAccess(ctx context.Context, cpgwKey string) error {
-	return ignoreNotFound(c.do(ctx, http.MethodPost, c.infraURL()+"/amp-access/delete", apiKey(cpgwKey), nil, nil))
+func (c *Client) DeleteAMPAccess(ctx context.Context, org, envID string) error {
+	return ignoreNotFound(c.do(ctx, http.MethodPost, c.envURL(envID)+"/amp-access/delete", c.user(org), nil, nil))
 }
