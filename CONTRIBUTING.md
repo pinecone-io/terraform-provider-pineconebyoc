@@ -30,7 +30,7 @@ scripts/local-mirror.sh            # or: just local-mirror
 export TF_CLI_CONFIG_FILE="$PWD/.local-mirror/terraformrc"
 ```
 
-It builds version 0.2.0 into `.local-mirror/` (`--version` and `--dir` change them), and rebuilds only when the source changes. After a rebuild, delete the root's `.terraform.lock.hcl`: the version is the same but the checksum isn't. OpenTofu reads the same file.
+It builds version 0.3.0 into `.local-mirror/` (`--version` and `--dir` change them), and rebuilds only when the source changes. After a rebuild, delete the root's `.terraform.lock.hcl`: the version is the same but the checksum isn't. OpenTofu reads the same file.
 
 For a quick edit loop, `dev_overrides` skips `terraform init`:
 

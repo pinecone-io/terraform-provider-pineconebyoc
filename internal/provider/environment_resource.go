@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"strings"
 
+	"github.com/hashicorp/terraform-plugin-framework/attr"
 	"github.com/hashicorp/terraform-plugin-framework/diag"
 	"github.com/hashicorp/terraform-plugin-framework/path"
 	"github.com/hashicorp/terraform-plugin-framework/resource"
@@ -41,6 +42,7 @@ type environmentModel struct {
 	ClusterHost             types.String `tfsdk:"cluster_host_wo"`
 	ClusterCACertificate    types.String `tfsdk:"cluster_ca_certificate_wo"`
 	ClusterToken            types.String `tfsdk:"cluster_token_wo"`
+	DeletionProtection      types.Bool   `tfsdk:"deletion_protection"`
 
 	APIURL          types.String `tfsdk:"api_url"`
 	GCPProject      types.String `tfsdk:"gcp_project"`
@@ -90,7 +92,7 @@ func (r *environmentResource) Schema(_ context.Context, _ resource.SchemaRequest
 		return schema.StringAttribute{Required: true, WriteOnly: true, Description: desc}
 	}
 	resp.Schema = schema.Schema{
-		Description: "The `pineconebyoc_environment` resource registers a BYOC environment with Pinecone once its cluster exists. Changing any argument but the write-only ones forces a new resource.",
+		Description: "The `pineconebyoc_environment` resource registers a BYOC environment with Pinecone once its cluster exists. Changing any argument but `deletion_protection` and the write-only ones forces a new resource.",
 		Attributes: map[string]schema.Attribute{
 			"id":     computed("Environment ID."),
 			"cloud":  schema.StringAttribute{Required: true, PlanModifiers: replace, Description: "Cloud provider: `aws`, `gcp` or `azure`."},
@@ -117,6 +119,10 @@ func (r *environmentResource) Schema(_ context.Context, _ resource.SchemaRequest
 			"cluster_token_wo": schema.StringAttribute{
 				Required: true, WriteOnly: true, Sensitive: true,
 				Description: "Token for the cluster's Kubernetes API, such as `ephemeral.aws_eks_cluster_auth.this.token`. It must allow creating a token for `kube-system/default`.",
+			},
+			"deletion_protection": schema.BoolAttribute{
+				Optional: true, Computed: true, Default: booldefault.StaticBool(true),
+				Description: "Whether a plan that destroys or replaces the environment fails, before anything is deleted. Defaults to true. To destroy, set it to false and apply first. To replace, set it to false in the same apply. With `-replace` or `taint` on the environment itself, only the apply fails, when resources that depend on it may already be gone.",
 			},
 
 			"api_url":     computed("The provider's `api_url` when the environment was created."),
@@ -187,6 +193,7 @@ func (r *environmentResource) create(ctx context.Context, m *environmentModel, k
 		// Pinecone made it but answered what the provider refuses: keep the id, so Terraform taints the
 		// environment and the next apply deletes it.
 		m.ID = types.StringValue(env.ID)
+		m.DeletionProtection = types.BoolValue(false)
 		return fail("create environment", err)
 	}
 	if client.IsConflict(err) {
@@ -206,9 +213,62 @@ func (r *environmentResource) create(ctx context.Context, m *environmentModel, k
 	return diags
 }
 
-// ModifyPlan shows api_url in the plan.
+// The framework hides from ModifyPlan which attributes already require a replacement.
+func replaces(ctx context.Context, req resource.ModifyPlanRequest) (bool, diag.Diagnostics) {
+	var diags diag.Diagnostics
+	for name, a := range req.Plan.Schema.GetAttributes() {
+		if name == "deletion_protection" || a.IsWriteOnly() || !a.IsRequired() && !a.IsOptional() {
+			continue
+		}
+		var was, planned attr.Value
+		diags.Append(req.State.GetAttribute(ctx, path.Root(name), &was)...)
+		diags.Append(req.Plan.GetAttribute(ctx, path.Root(name), &planned)...)
+		if diags.HasError() {
+			return false, diags
+		}
+		if !was.Equal(planned) {
+			return true, diags
+		}
+	}
+	return false, diags
+}
+
+const (
+	protectionOn = "pineconebyoc_environment: deletion_protection is on"
+	// Delete gets only the prior state, so the plan leaves it the new deletion_protection in private state.
+	plannedProtection = "planned_deletion_protection"
+)
+
+func protects(v types.Bool) bool { return !v.Equal(types.BoolValue(false)) }
+
+func refuseDeletion(ctx context.Context, req resource.ModifyPlanRequest) diag.Diagnostics {
+	var protected types.Bool
+	if req.Plan.Raw.IsNull() {
+		diags := req.State.GetAttribute(ctx, path.Root("deletion_protection"), &protected)
+		if !diags.HasError() && protects(protected) {
+			diags.AddError(protectionOn, "This plan would destroy the environment. Nothing was deleted. To destroy it, set deletion_protection = false, apply, then destroy.")
+		}
+		return diags
+	}
+	replaced, diags := replaces(ctx, req)
+	diags.Append(req.Plan.GetAttribute(ctx, path.Root("deletion_protection"), &protected)...)
+	if replaced && !diags.HasError() && protects(protected) {
+		diags.AddError(protectionOn, "This plan would destroy the environment and register a new one. Nothing was deleted. To replace it, set deletion_protection = false and apply again.")
+	}
+	return diags
+}
+
 func (r *environmentResource) ModifyPlan(ctx context.Context, req resource.ModifyPlanRequest, resp *resource.ModifyPlanResponse) {
-	if req.Plan.Raw.IsNull() || r.c == nil {
+	if !req.State.Raw.IsNull() {
+		resp.Diagnostics.Append(refuseDeletion(ctx, req)...)
+	}
+	if resp.Diagnostics.HasError() || req.Plan.Raw.IsNull() {
+		return
+	}
+	var protection types.Bool
+	resp.Diagnostics.Append(req.Plan.GetAttribute(ctx, path.Root("deletion_protection"), &protection)...)
+	resp.Diagnostics.Append(resp.Private.SetKey(ctx, plannedProtection, fmt.Appendf(nil, "%t", protects(protection)))...)
+	if r.c == nil {
 		return
 	}
 	var planned types.String
@@ -234,6 +294,16 @@ func (r *environmentResource) Delete(ctx context.Context, req resource.DeleteReq
 	var m environmentModel
 	resp.Diagnostics.Append(req.State.Get(ctx, &m)...)
 	if resp.Diagnostics.HasError() {
+		return
+	}
+	planned, diags := req.Private.GetKey(ctx, plannedProtection)
+	resp.Diagnostics.Append(diags...)
+	if resp.Diagnostics.HasError() {
+		return
+	}
+	// Reached by -replace or taint on the environment itself, which Terraform doesn't show the provider at plan.
+	if protects(m.DeletionProtection) && string(planned) == "true" {
+		resp.Diagnostics.AddError(protectionOn, "The environment wasn't deleted, but resources that depend on it may have been. To keep it, run terraform untaint on it if it's tainted, then apply. To replace it, set deletion_protection = false and apply again.")
 		return
 	}
 	if err := r.c.DeleteEnvironment(ctx, m.OrgID.ValueString(), m.ID.ValueString()); err != nil {

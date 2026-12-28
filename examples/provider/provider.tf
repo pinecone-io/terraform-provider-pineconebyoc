@@ -2,7 +2,7 @@ terraform {
   required_providers {
     pineconebyoc = {
       source  = "pinecone-io/pineconebyoc"
-      version = "~> 0.2.0"
+      version = "~> 0.3.0"
     }
   }
 }

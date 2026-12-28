@@ -3,12 +3,12 @@
 page_title: "pineconebyoc_environment Resource - terraform-provider-pineconebyoc"
 subcategory: ""
 description: |-
-  The pineconebyoc_environment resource registers a BYOC environment with Pinecone once its cluster exists. Changing any argument but the write-only ones forces a new resource.
+  The pineconebyoc_environment resource registers a BYOC environment with Pinecone once its cluster exists. Changing any argument but deletion_protection and the write-only ones forces a new resource.
 ---
 
 # pineconebyoc_environment (Resource)
 
-The `pineconebyoc_environment` resource registers a BYOC environment with Pinecone once its cluster exists. Changing any argument but the write-only ones forces a new resource.
+The `pineconebyoc_environment` resource registers a BYOC environment with Pinecone once its cluster exists. Changing any argument but `deletion_protection` and the write-only ones forces a new resource.
 
 No secret reaches state. Learn more about BYOC in the [docs](https://docs.pinecone.io/guides/production/bring-your-own-cloud).
 
@@ -61,6 +61,7 @@ resource "pineconebyoc_environment" "this" {
 
 ### Optional
 
+- `deletion_protection` (Boolean) Whether a plan that destroys or replaces the environment fails, before anything is deleted. Defaults to true. To destroy, set it to false and apply first. To replace, set it to false in the same apply. With `-replace` or `taint` on the environment itself, only the apply fails, when resources that depend on it may already be gone.
 - `domain` (String) Domain the environment is served under. Null for pinecone.io.
 - `is_public_endpoint_enabled` (Boolean) Whether the environment serves a public endpoint. Defaults to true.
 
