@@ -71,6 +71,7 @@ func setup(t *testing.T) (*mock.Server, map[string]func() (tfprotov6.ProviderSer
 	}
 	t.Setenv("PINECONE_ACCESS_TOKEN_FILE", tokenFile)
 	t.Setenv("PINECONE_ACCESS_TOKEN", "")
+	t.Setenv("PINECONE_TAILNET_URL", "")
 	opts := provider.Options{
 		HTTP: &http.Client{Transport: guard}, RetryBaseDelay: time.Millisecond, WaitDelegated: m.WaitDelegated,
 		ClusterTransport: guard.wrap,
@@ -94,12 +95,16 @@ func clusterLocals(m *mock.Server) string {
 		mock.Issuer, m.Cluster.URL, m.Cluster.CAPEM(), mock.ClusterCredential)
 }
 
-const envOnly = `
+const unprotected = "  deletion_protection = false\n"
+
+const drawnName = `
 resource "pineconebyoc_environment_name" "this" {
   cloud  = "aws"
   region = "us-east-1"
 }
+`
 
+const envOnly = drawnName + `
 resource "pineconebyoc_environment" "this" {
   cloud            = pineconebyoc_environment_name.this.cloud
   region           = pineconebyoc_environment_name.this.region
@@ -107,6 +112,7 @@ resource "pineconebyoc_environment" "this" {
   org_id           = pineconebyoc_environment_name.this.org_id
   issuer_url       = local.issuer_url
 
+` + unprotected + `
   cluster_host_wo           = local.cluster_host
   cluster_ca_certificate_wo = local.cluster_ca
   cluster_token_wo          = local.cluster_token
@@ -240,6 +246,57 @@ func TestAccProviderRefusesBeforeAnyCall(t *testing.T) {
 					Config:      providerBlockFor(m, c.org) + envOnly,
 					ExpectError: regexp.MustCompile(c.want),
 				}},
+			})
+			if n := len(m.Calls()); n != 0 {
+				t.Errorf("%d calls reached the mock", n)
+			}
+		})
+	}
+}
+
+func TestAccProviderTailnetKeepsThePublicAPIURLForTheCluster(t *testing.T) {
+	m, factories := setup(t)
+	m.Tailnet()
+	const public = "https://api.example.invalid"
+	t.Setenv("PINECONE_ACCESS_TOKEN_FILE", "")
+	t.Setenv("PINECONE_TAILNET_URL", m.URL+"/")
+	resource.Test(t, resource.TestCase{
+		ProtoV6ProviderFactories: factories,
+		Steps: []resource.TestStep{{
+			Config: fmt.Sprintf("provider \"pineconebyoc\" {\n  api_url = %q\n}\n", public) + clusterLocals(m) + environment,
+			Check:  resource.TestCheckResourceAttr(envAddr, "api_url", public),
+		}},
+	})
+	if live := m.Live()["environments"]; live != 0 {
+		t.Errorf("%d environments left after the destroy", live)
+	}
+}
+
+func TestAccProviderTailnetRefusesWhatItWouldIgnore(t *testing.T) {
+	const gateway = "http://gateway.example.ts.net"
+	cases := map[string]struct{ url, file, static, org, want string }{
+		"a token file":     {url: gateway, file: "token", want: "PINECONE_TAILNET_URL or PINECONE_ACCESS_TOKEN_FILE, not both"},
+		"a static token":   {url: gateway, static: "x", want: "PINECONE_TAILNET_URL or PINECONE_ACCESS_TOKEN, not both"},
+		"organization_id":  {url: gateway, org: mock.Org, want: "unset organization_id"},
+		"another host":     {url: "https://api.example.invalid", want: "isn't the URL of a tailnet name"},
+		"a lookalike host": {url: "http://gateway.ts.net.example.invalid", want: "isn't the URL of a tailnet name"},
+		"no scheme":        {url: "gateway.example.ts.net", want: "isn't the URL of a tailnet name"},
+	}
+	for name, c := range cases {
+		t.Run(name, func(t *testing.T) {
+			m, factories := setup(t)
+			t.Setenv("PINECONE_TAILNET_URL", c.url)
+			t.Setenv("PINECONE_ACCESS_TOKEN_FILE", c.file)
+			t.Setenv("PINECONE_ACCESS_TOKEN", c.static)
+			block := fmt.Sprintf("provider \"pineconebyoc\" {\n  api_url = %q\n", m.URL)
+			if c.org != "" {
+				block += fmt.Sprintf("  organization_id = %q\n", c.org)
+			}
+			// Terraform wraps an error where its line ends.
+			want := strings.ReplaceAll(regexp.QuoteMeta(c.want), " ", `\s+`)
+			resource.Test(t, resource.TestCase{
+				ProtoV6ProviderFactories: factories,
+				Steps:                    []resource.TestStep{{Config: block + "}\n" + drawnName, ExpectError: regexp.MustCompile(want)}},
 			})
 			if n := len(m.Calls()); n != 0 {
 				t.Errorf("%d calls reached the mock", n)

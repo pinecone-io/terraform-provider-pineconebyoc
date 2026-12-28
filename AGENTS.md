@@ -4,7 +4,7 @@ Guidance for AI coding agents working in this repository. For human-facing setup
 
 ## Overview
 
-The Terraform provider for Pinecone BYOC (`pinecone-io/pineconebyoc`), written in Go on the [Terraform Plugin Framework](https://developer.hashicorp.com/terraform/plugin/framework) with its own small HTTP client. Its resources are `pineconebyoc_environment_name`, `pineconebyoc_environment`, `pineconebyoc_dns_delegation` and `pineconebyoc_amp_access`. The BYOC Terraform module is its only caller.
+The Terraform provider for Pinecone BYOC (`pinecone-io/pineconebyoc`), written in Go on the [Terraform Plugin Framework](https://developer.hashicorp.com/terraform/plugin/framework) with its own small HTTP client. Its resources are `pineconebyoc_environment_name`, `pineconebyoc_environment`, `pineconebyoc_dns_delegation`, `pineconebyoc_dns_delegation_validation` and `pineconebyoc_amp_access`. The BYOC Terraform module is its only caller.
 
 ## Commands
 

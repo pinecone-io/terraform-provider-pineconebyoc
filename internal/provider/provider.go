@@ -30,6 +30,7 @@ const (
 	globalEnvEnv  = "PINECONE_GLOBAL_ENV"
 	apiURLEnv     = "PINECONE_API_URL"
 	gcpProjectEnv = "PINECONE_GCP_PROJECT"
+	tailnetURLEnv = "PINECONE_TAILNET_URL"
 )
 
 // Options lets tests refuse any host but the mock, retry without waiting seconds, and stand in for
@@ -103,11 +104,16 @@ func (p *pineconeBYOC) Configure(ctx context.Context, req provider.ConfigureRequ
 	if err := checkEndpoint(apiURL); err != nil {
 		resp.Diagnostics.AddAttributeError(path.Root("api_url"), "Insecure api_url", err.Error())
 	}
+	tailnetURL, err := tailnet(cfg)
+	if err != nil {
+		resp.Diagnostics.AddError("Invalid "+tailnetURLEnv, err.Error())
+	}
 	if resp.Diagnostics.HasError() {
 		return
 	}
 	resp.ResourceData = &client.Client{
 		APIURL:         apiURL,
+		TailnetURL:     tailnetURL,
 		AccessToken:    tokens.Token,
 		GlobalEnv:      cmp.Or(os.Getenv(globalEnvEnv), "prod"),
 		GCPProject:     cmp.Or(os.Getenv(gcpProjectEnv), defaultGCPProject),
@@ -116,6 +122,27 @@ func (p *pineconeBYOC) Configure(ctx context.Context, req provider.ConfigureRequ
 		Retries:        3,
 		RetryBaseDelay: p.opts.RetryBaseDelay,
 	}
+}
+
+// tailnet refuses the settings it would ignore: either one silently winning would hide who a run acts as.
+func tailnet(cfg providerModel) (string, error) {
+	raw := os.Getenv(tailnetURLEnv)
+	if raw == "" {
+		return "", nil
+	}
+	for _, name := range []string{accesstoken.FileEnv, accesstoken.StaticEnv} {
+		if os.Getenv(name) != "" {
+			return "", fmt.Errorf("set %s or %s, not both", tailnetURLEnv, name)
+		}
+	}
+	if cfg.OrganizationID.ValueString() != "" {
+		return "", fmt.Errorf("unset organization_id: it checks the access token, and %s sends none", tailnetURLEnv)
+	}
+	u, err := url.Parse(raw)
+	if err != nil || u.Scheme != "http" && u.Scheme != "https" || !strings.HasSuffix(u.Hostname(), ".ts.net") && !isLoopback(u.Hostname()) {
+		return "", fmt.Errorf("%q isn't the URL of a tailnet name, which ends in .ts.net", raw)
+	}
+	return strings.TrimRight(raw, "/"), nil
 }
 
 // checkEndpoint refuses a URL that would carry credentials in cleartext. Plain http stays open to loopback

@@ -10,7 +10,7 @@ installs pinecone-io/pineconebyoc from that mirror while every other provider st
 registry. Terraform and OpenTofu both read it. Roots keep their normal provider source and version,
 so they switch to a published release by dropping TF_CLI_CONFIG_FILE.
 
-  --version  the version to build as (default 0.2.0)
+  --version  the version to build as (default 0.3.0)
   --dir      the mirror directory (default .local-mirror in this repo)
   --rebuild  build even when the source has not changed
 
@@ -21,7 +21,7 @@ USAGE
 }
 
 root="$(cd "$(dirname "$0")/.." && pwd)"
-version=0.2.0
+version=0.3.0
 dir="$root/.local-mirror"
 rebuild=
 

@@ -68,7 +68,8 @@ type Server struct {
 	envs    map[string]*env
 	users   map[string]string // access token -> organization
 	members map[string]bool   // access tokens of users who aren't the organization's owner
-	taken   map[string]bool   // names an environment of another organization holds
+	tailnet bool
+	taken   map[string]bool // names an environment of another organization holds
 	proofs  map[string]proof
 	dns     map[string][]string
 	amp     map[string]string // environment name -> workload role
@@ -298,6 +299,12 @@ func (s *Server) AccessToken(org string, expiry time.Time) string {
 	return jwt
 }
 
+func (s *Server) Tailnet() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.tailnet = true
+}
+
 func (s *Server) Demote(token string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -321,6 +328,12 @@ func (s *Server) Take(name string) {
 func (s *Server) user(r *http.Request) (string, int, map[string]any) {
 	if r.Header.Get("Api-Key") != "" {
 		return "", http.StatusBadRequest, map[string]any{"InvalidArgument": "Api-Key sent with a user token"}
+	}
+	if s.tailnet {
+		if r.Header.Get("Authorization") != "" {
+			return "", http.StatusBadRequest, map[string]any{"InvalidArgument": "a token sent over the tailnet"}
+		}
+		return Org, 0, nil
 	}
 	jwt, ok := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
 	org, known := s.users[jwt]

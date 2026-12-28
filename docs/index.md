@@ -9,7 +9,7 @@ description: |-
 
 You can use this Terraform provider to register a Pinecone BYOC environment with [Pinecone](https://www.pinecone.io/). The rest of the environment comes from the cloud's own provider, such as `hashicorp/aws`.
 
-Use it through the [BYOC module](https://github.com/pinecone-io/terraform-pinecone-byoc), which calls these resources in order. To install an environment, see the module's [install steps](https://github.com/pinecone-io/terraform-pinecone-byoc#install).
+Use it through the [BYOC module](https://github.com/pinecone-io/terraform-pinecone-byoc), which calls these resources in order. To install an environment, see [Deploy BYOC](https://docs.pinecone.io/guides/production/bring-your-own-cloud/deploy).
 
 ## Example Usage
 
@@ -18,7 +18,7 @@ terraform {
   required_providers {
     pineconebyoc = {
       source  = "pinecone-io/pineconebyoc"
-      version = "~> 0.2.0"
+      version = "~> 0.3.0"
     }
   }
 }

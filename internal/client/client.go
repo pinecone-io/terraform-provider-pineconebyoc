@@ -4,6 +4,7 @@ package client
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -20,6 +21,8 @@ const HostedDomain = "pinecone.io"
 
 type Client struct {
 	APIURL string
+	// TailnetURL takes the calls instead of APIURL when set, with no token: the tailnet identifies the caller.
+	TailnetURL string
 	// AccessToken is asked before every call, retries included: a run outlives a token.
 	AccessToken func(ctx context.Context, org string) (string, error)
 	GlobalEnv   string
@@ -96,6 +99,9 @@ type auth func(*http.Request) error
 
 func (c *Client) user(org string) auth {
 	return func(r *http.Request) error {
+		if c.TailnetURL != "" {
+			return nil
+		}
 		if c.AccessToken == nil {
 			return errors.New("no Pinecone access token source")
 		}
@@ -108,10 +114,12 @@ func (c *Client) user(org string) auth {
 	}
 }
 
-func (c *Client) bootstrapURL() string { return c.APIURL + "/internal/cpgw/infra/bootstrap" }
+func (c *Client) baseURL() string { return cmp.Or(c.TailnetURL, c.APIURL) }
+
+func (c *Client) bootstrapURL() string { return c.baseURL() + "/internal/cpgw/infra/bootstrap" }
 
 func (c *Client) envURL(envID string) string {
-	return c.APIURL + "/internal/cpgw/infra/environments/" + url.PathEscape(envID)
+	return c.baseURL() + "/internal/cpgw/infra/environments/" + url.PathEscape(envID)
 }
 
 func (c *Client) do(ctx context.Context, method, url string, a auth, in, out any) error {
@@ -159,7 +167,7 @@ func (c *Client) once(ctx context.Context, method, url string, a auth, in, out a
 	}
 	// Go forwards the request body to another host on a redirect. Pinecone's API never redirects.
 	hc.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
-	route := method + " " + strings.TrimPrefix(url, c.APIURL)
+	route := method + " " + strings.TrimPrefix(url, c.baseURL())
 	resp, err := hc.Do(req)
 	if err != nil {
 		// The transport error can carry the URL but never a header, so it holds no credential.
