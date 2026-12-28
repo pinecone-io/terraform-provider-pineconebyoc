@@ -122,7 +122,7 @@ func (r *environmentResource) Schema(_ context.Context, _ resource.SchemaRequest
 			},
 			"deletion_protection": schema.BoolAttribute{
 				Optional: true, Computed: true, Default: booldefault.StaticBool(true),
-				Description: "Whether a plan that destroys or replaces the environment fails, before anything is deleted. Defaults to true. To destroy, set it to false and apply first. To replace, set it to false in the same apply. With `-replace` or `taint` on the environment itself, only the apply fails, when resources that depend on it may already be gone.",
+				Description: "Whether a plan that destroys or replaces the environment fails, before anything is deleted. Defaults to true. To destroy, set it to false and apply first. To replace, set it to false in the same apply. With `-replace`, `taint` or `replace_triggered_by` on the environment itself, only the apply fails, when resources that depend on it may already be gone.",
 			},
 
 			"api_url":     computed("The provider's `api_url` when the environment was created."),
@@ -301,7 +301,7 @@ func (r *environmentResource) Delete(ctx context.Context, req resource.DeleteReq
 	if resp.Diagnostics.HasError() {
 		return
 	}
-	// Reached by -replace or taint on the environment itself, which Terraform doesn't show the provider at plan.
+	// Reached by -replace, taint or replace_triggered_by on the environment itself, which Terraform doesn't show the provider at plan.
 	if protects(m.DeletionProtection) && string(planned) == "true" {
 		resp.Diagnostics.AddError(protectionOn, "The environment wasn't deleted, but resources that depend on it may have been. To keep it, run terraform untaint on it if it's tainted, then apply. To replace it, set deletion_protection = false and apply again.")
 		return

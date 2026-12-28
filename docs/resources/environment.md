@@ -61,7 +61,7 @@ resource "pineconebyoc_environment" "this" {
 
 ### Optional
 
-- `deletion_protection` (Boolean) Whether a plan that destroys or replaces the environment fails, before anything is deleted. Defaults to true. To destroy, set it to false and apply first. To replace, set it to false in the same apply. With `-replace` or `taint` on the environment itself, only the apply fails, when resources that depend on it may already be gone.
+- `deletion_protection` (Boolean) Whether a plan that destroys or replaces the environment fails, before anything is deleted. Defaults to true. To destroy, set it to false and apply first. To replace, set it to false in the same apply. With `-replace`, `taint` or `replace_triggered_by` on the environment itself, only the apply fails, when resources that depend on it may already be gone.
 - `domain` (String) Domain the environment is served under. Null for pinecone.io.
 - `is_public_endpoint_enabled` (Boolean) Whether the environment serves a public endpoint. Defaults to true.
 
